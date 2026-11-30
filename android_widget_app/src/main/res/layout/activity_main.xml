@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#07090E"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="28dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="DayGlass"
+        android:textColor="#F5F7FA"
+        android:textSize="26sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/statusText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:gravity="center"
+        android:text="Открой Telegram-бота и нажми «Подключить виджет в 1 тап»"
+        android:textColor="#9AA4B5"
+        android:textSize="14sp" />
+
+    <Button
+        android:id="@+id/pinWidgetBtn"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginTop="28dp"
+        android:backgroundTint="#4DA3FF"
+        android:text="Добавить виджет на экран"
+        android:textAllCaps="false"
+        android:textColor="#06101D"
+        android:textStyle="bold" />
+</LinearLayout>

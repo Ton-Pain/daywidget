@@ -1,0 +1,35 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Local database & backups
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Android build artifacts
+android_widget_app/.gradle/
+android_widget_app/build/
+android_widget_app/local.properties
+*.apk
+*.jks
+*.keystore
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

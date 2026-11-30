@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>DayGlass — Студия виджетов</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <main class="shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">DayGlass</span>
+      </div>
+      <div id="syncPill" class="pill hidden">Синхронизация</div>
+    </header>
+
+    <!-- TAB 1: STUDIO (Live Preview + Themes) -->
+    <section id="tab-studio" class="tab-view active">
+      <div class="stage">
+        <div class="stage-controls">
+          <span class="stage-label">Предпросмотр экрана</span>
+          <div class="segmented-mini">
+            <button class="seg-btn active" data-size="medium">4×2</button>
+            <button class="seg-btn" data-size="large">4×4</button>
+          </div>
+        </div>
+        <div id="widgetPreview" class="widget-card size-medium"></div>
+      </div>
+
+      <div class="glass-panel">
+        <div class="panel-title">Стиль виджета</div>
+        <div id="themeGrid" class="theme-grid"></div>
+      </div>
+
+      <div class="glass-panel">
+        <div class="panel-title">Тонкая настройка</div>
+
+        <div class="control-row">
+          <span>Акцентный цвет</span>
+          <div class="accent-row" id="accentPicker"></div>
+        </div>
+
+        <div class="control-row column">
+          <div class="row-between">
+            <span>Плотность стекла</span>
+            <span id="opacityVal" class="mono">72%</span>
+          </div>
+          <input id="opacitySlider" type="range" min="35" max="100" value="72" />
+        </div>
+
+        <div class="toggle-list">
+          <label class="toggle-row">
+            <span>Показывать кабинеты</span>
+            <input type="checkbox" id="optRooms" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span>Показывать время звонков</span>
+            <input type="checkbox" id="optTimes" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span>Показывать преподавателей</span>
+            <input type="checkbox" id="optTeacher" />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span>Таймер события в шапке</span>
+            <input type="checkbox" id="optCountdown" checked />
+            <span class="switch"></span>
+          </label>
+        </div>
+
+        <div class="control-row">
+          <span>Переключать на завтра после</span>
+          <select id="switchHourSelect" class="glass-select">
+            <option value="14">14:00</option>
+            <option value="15">15:00</option>
+            <option value="16" selected>16:00</option>
+            <option value="17">17:00</option>
+            <option value="18">18:00</option>
+            <option value="19">19:00</option>
+            <option value="20">20:00</option>
+          </select>
+        </div>
+
+        <div class="control-row">
+          <span>Часовой пояс (UTC)</span>
+          <select id="tzSelect" class="glass-select">
+            <option value="2">UTC+2 (Калининград)</option>
+            <option value="3" selected>UTC+3 (Москва)</option>
+            <option value="4">UTC+4 (Самара)</option>
+            <option value="5">UTC+5 (Екатеринбург)</option>
+            <option value="6">UTC+6 (Омск)</option>
+            <option value="7">UTC+7 (Красноярск)</option>
+            <option value="8">UTC+8 (Иркутск)</option>
+            <option value="9">UTC+9 (Якутск)</option>
+            <option value="10">UTC+10 (Владивосток)</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SCHEDULE EDITOR -->
+    <section id="tab-schedule" class="tab-view">
+      <div class="editor-head">
+        <div id="dayTabs" class="day-tabs"></div>
+        <button id="openBellsBtn" class="ghost-btn">Звонки</button>
+      </div>
+
+      <div id="syncedBanner" class="notice-card hidden">
+        <div>
+          <strong>Живая синхронизация с классом</strong>
+          <p>Если отредактируешь урок вручную, расписание открепится от общего кода.</p>
+        </div>
+      </div>
+
+      <div id="lessonList" class="lesson-list"></div>
+
+      <div class="editor-actions">
+        <button id="addLessonBtn" class="primary-btn">+ Добавить урок</button>
+        <button id="importHintBtn" class="secondary-btn">Загрузить скрином в чате</button>
+      </div>
+    </section>
+
+    <!-- TAB 3: OVERRIDES & COUNTDOWN -->
+    <section id="tab-pulse" class="tab-view">
+      <div class="glass-panel">
+        <div class="panel-title">Обратный отсчёт в виджете</div>
+        <p class="panel-sub">Отображается аккуратным бейджем в правом верхнем углу виджета.</p>
+        <div class="field-group">
+          <input id="cdLabel" class="glass-input" type="text" maxlength="32" placeholder="Например: До ОГЭ или До каникул" />
+          <input id="cdDate" class="glass-input" type="date" />
+        </div>
+        <div class="btn-row">
+          <button id="saveCountdownBtn" class="primary-btn">Сохранить таймер</button>
+          <button id="clearCountdownBtn" class="ghost-btn">Убрать</button>
+        </div>
+      </div>
+
+      <div class="glass-panel">
+        <div class="panel-title">Числитель / знаменатель</div>
+        <p class="panel-sub">Для колледжей и вузов — сервер сам меняет неделю каждый понедельник.</p>
+        <select id="paritySelect" class="glass-select full">
+          <option value="none">Обычная неделя (без деления)</option>
+          <option value="upper_odd">Нечётная неделя = Числитель</option>
+          <option value="lower_odd">Нечётная неделя = Знаменатель</option>
+        </select>
+      </div>
+
+      <div class="glass-panel">
+        <div class="panel-title">Быстрая заметка / замена на дату</div>
+        <p class="panel-sub">Или просто перешли сообщение с заменой боту в чат — ИИ сделает это сам.</p>
+        <div class="field-group">
+          <input id="ovDate" class="glass-input" type="date" />
+          <input id="ovNote" class="glass-input" type="text" maxlength="100" placeholder="Например: Ко 2 уроку, физра на улице" />
+        </div>
+        <button id="saveOverrideBtn" class="primary-btn full">Поставить плашку на дату</button>
+        <div id="overridesList" class="overrides-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: CONNECT PHONE & CLASS -->
+    <section id="tab-connect" class="tab-view">
+      <div class="glass-panel">
+        <div class="panel-title">Подключить телефон</div>
+        <div class="segmented-wide">
+          <button class="seg-wide-btn active" data-os="android">Android</button>
+          <button class="seg-wide-btn" data-os="ios">iPhone (iOS)</button>
+        </div>
+
+        <div id="os-android" class="os-pane active">
+          <ol class="clean-steps">
+            <li>Установи лёгкое приложение <strong>DayGlass</strong> (кнопка «Скачать для Android» в чате бота).</li>
+            <li>Нажми кнопку ниже — приложение само привяжется и предложит закрепить виджет на экране.</li>
+          </ol>
+          <button id="bindAndroidBtn" class="primary-btn full">Подключить виджет в 1 тап</button>
+          <div class="token-box">
+            <span class="token-label">JSON API для кастомных виджетов (KWGT)</span>
+            <div class="copy-row">
+              <code id="androidJsonUrl">...</code>
+              <button class="mini-copy" data-copy="androidJsonUrl">Копир.</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="os-ios" class="os-pane">
+          <ol class="clean-steps">
+            <li>Установи бесплатный <strong>Scriptable</strong> из App Store.</li>
+            <li>Скопируй готовый скрипт ниже и вставь в новый скрипт внутри Scriptable.</li>
+            <li>Зажми экран iPhone → «+» → Scriptable → выбери созданный скрипт.</li>
+          </ol>
+          <div class="btn-row">
+            <a href="https://apps.apple.com/app/scriptable/id1405459188" target="_blank" class="secondary-btn link-btn">App Store</a>
+            <button id="copyIosScriptBtn" class="primary-btn">Скопировать скрипт</button>
+          </div>
+          <div class="token-box">
+            <span class="token-label">Ссылка для Widgy / Scriptable</span>
+            <div class="copy-row">
+              <code id="iosJsonUrl">...</code>
+              <button class="mini-copy" data-copy="iosJsonUrl">Копир.</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-panel">
+        <div class="panel-title">Синхронизация с классом / группой</div>
+        <p class="panel-sub">Один человек вносит замены в бота — виджеты обновляются у всех.</p>
+
+        <div class="share-card">
+          <div>
+            <span class="share-caption">Твой код класса</span>
+            <div id="myShareCode" class="share-code">------</div>
+            <span id="followersCount" class="share-sub">Подключено одноклассников: 0</span>
+          </div>
+          <button id="shareLinkBtn" class="primary-btn">Поделиться</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="field-row">
+          <input id="joinCodeInput" class="glass-input uppercase" type="text" maxlength="8" placeholder="Ввести код друга" />
+          <button id="joinClassBtn" class="secondary-btn">Подключить</button>
+        </div>
+        <button id="detachSyncBtn" class="ghost-btn danger full hidden">Отключить синхронизацию с классом</button>
+      </div>
+
+      <div class="glass-panel compact">
+        <div class="row-between">
+          <div>
+            <div class="panel-title small">Безопасность виджета</div>
+            <div class="panel-sub">Сбросить секретную ссылку, если случайно кому-то показал.</div>
+          </div>
+          <button id="rotateTokenBtn" class="ghost-btn danger">Сбросить</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Floating Liquid Glass Bottom Dock -->
+  <nav class="dock" role="tablist">
+    <button class="dock-btn active" data-tab="studio">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8" height="8" rx="2.5"/><rect x="13" y="3" width="8" height="8" rx="2.5"/><rect x="3" y="13" width="18" height="8" rx="2.5"/></svg>
+      <span>Виджет</span>
+    </button>
+    <button class="dock-btn" data-tab="schedule">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" stroke-linecap="round"/></svg>
+      <span>Уроки</span>
+    </button>
+    <button class="dock-btn" data-tab="pulse">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2" stroke-linecap="round"/></svg>
+      <span>Замены</span>
+    </button>
+    <button class="dock-btn" data-tab="connect">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2" stroke-linecap="round"/></svg>
+      <span>Телефон</span>
+    </button>
+  </nav>
+
+  <!-- Slide-up Bottom Sheet: Edit Lesson -->
+  <div id="lessonSheet" class="sheet-backdrop hidden">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="row-between sheet-header">
+        <h3 id="sheetTitle">Урок</h3>
+        <button id="closeSheetBtn" class="icon-close">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="field-label">Предмет</div>
+        <input id="editName" class="glass-input" type="text" maxlength="60" placeholder="Например: Алгебра" />
+
+        <div class="grid-2">
+          <div>
+            <div class="field-label">Начало</div>
+            <input id="editStart" class="glass-input" type="time" />
+          </div>
+          <div>
+            <div class="field-label">Конец</div>
+            <input id="editEnd" class="glass-input" type="time" />
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="field-label">Кабинет</div>
+            <input id="editRoom" class="glass-input" type="text" maxlength="20" placeholder="204" />
+          </div>
+          <div>
+            <div class="field-label">Неделя</div>
+            <select id="editWeek" class="glass-select full">
+              <option value="all">Каждая</option>
+              <option value="upper">Числитель</option>
+              <option value="lower">Знаменатель</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-label">Преподаватель (необязательно)</div>
+        <input id="editTeacher" class="glass-input" type="text" maxlength="40" placeholder="Иванова А.С." />
+
+        <div class="btn-row sheet-actions">
+          <button id="deleteLessonBtn" class="ghost-btn danger">Удалить</button>
+          <button id="saveLessonBtn" class="primary-btn">Сохранить</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-up Bottom Sheet: Bell Presets -->
+  <div id="bellsSheet" class="sheet-backdrop hidden">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="row-between sheet-header">
+        <h3>Шаблоны звонков</h3>
+        <button id="closeBellsBtn" class="icon-close">✕</button>
+      </div>
+      <div class="sheet-body">
+        <p class="panel-sub">Подставит время начала и конца уроков во всю неделю в один клик.</p>
+        <div class="preset-stack">
+          <button class="preset-card-btn" data-bells="school_45">
+            <strong>Школа · 45 минут</strong>
+            <span>08:30–09:15, 09:25–10:10, 10:25–11:10...</span>
+          </button>
+          <button class="preset-card-btn" data-bells="school_40">
+            <strong>Школа · 40 минут</strong>
+            <span>08:30–09:10, 09:20–10:00, 10:15–10:55...</span>
+          </button>
+          <button class="preset-card-btn" data-bells="college_90">
+            <strong>Колледж / ВУЗ · Пары 1ч 30м</strong>
+            <span>08:30–10:00, 10:10–11:40, 12:00–13:30...</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
