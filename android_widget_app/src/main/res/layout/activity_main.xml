@@ -29,10 +29,33 @@
         android:id="@+id/pinWidgetBtn"
         android:layout_width="match_parent"
         android:layout_height="52dp"
-        android:layout_marginTop="28dp"
+        android:layout_marginTop="24dp"
         android:backgroundTint="#4DA3FF"
         android:text="Добавить виджет на экран"
         android:textAllCaps="false"
         android:textColor="#06101D"
         android:textStyle="bold" />
+
+    <EditText
+        android:id="@+id/manualLinkInput"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="20dp"
+        android:background="#151A26"
+        android:hint="Или вставь JSON-ссылку из бота"
+        android:inputType="textUri"
+        android:paddingHorizontal="12dp"
+        android:textColor="#F5F7FA"
+        android:textColorHint="#6E788B"
+        android:textSize="13sp" />
+
+    <Button
+        android:id="@+id/manualBindBtn"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:layout_marginTop="10dp"
+        android:backgroundTint="#1F2636"
+        android:text="Привязать по ссылке"
+        android:textAllCaps="false"
+        android:textColor="#F5F7FA" />
 </LinearLayout>

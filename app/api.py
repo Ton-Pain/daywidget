@@ -1,7 +1,9 @@
+import html
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from urllib.parse import quote
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -47,6 +49,31 @@ class JoinClassPayload(BaseModel):
     live_sync: bool = True
 
 
+def _resolve_public_url(request: Request) -> str:
+    """Returns real external HTTPS URL even if PUBLIC_URL env var was omitted on rebuild."""
+    if settings.is_https:
+        return settings.public_url.rstrip("/")
+
+    host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or ""
+    ).split(",")[0].strip()
+    proto = (
+        request.headers.get("x-forwarded-proto")
+        or request.url.scheme
+        or "http"
+    ).split(",")[0].strip().lower()
+
+    if host and not host.startswith(("127.0.0.1", "localhost", "0.0.0.0")):
+        detected = f"{'https' if proto == 'https' or host.endswith('.bothost.tech') else proto}://{host}"
+        if detected.startswith("https://"):
+            settings.public_url = detected
+        return detected.rstrip("/")
+
+    return settings.public_url.rstrip("/")
+
+
 async def get_current_user(
     request: Request,
     x_telegram_init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
@@ -66,7 +93,7 @@ async def get_current_user(
         and not settings.is_https
         and client_host in ("127.0.0.1", "::1", "localhost")
     ):
-        local_id = settings.primary_admin_id if settings.primary_admin_id else 1
+        local_id = settings.admin_id if settings.admin_id else 1
         return await db.get_or_create_user(
             tg_id=local_id,
             username="local_preview",
@@ -77,12 +104,22 @@ async def get_current_user(
 
 
 @router.get("/api/health")
-async def health() -> Dict[str, Any]:
-    return {"status": "ok", "service": "dayglass", "port": settings.port}
+async def health(request: Request) -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "service": "dayglass",
+        "port": settings.port,
+        "public_url": _resolve_public_url(request),
+    }
 
 
 @router.get("/api/me")
-async def get_me(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+async def get_me(
+    request: Request,
+    response: Response,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
     source_id = user["synced_owner_id"] or user["tg_id"]
     week, _ = await db.get_schedule(source_id)
     tz = timezone(timedelta(hours=int(user.get("tz_offset", 3))))
@@ -100,7 +137,7 @@ async def get_me(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, 
         "presets": THEME_PRESETS,
         "bell_presets": DEFAULT_BELL_PRESETS,
         "bot_username": settings.bot_username,
-        "public_url": settings.public_url,
+        "public_url": _resolve_public_url(request),
     }
 
 
@@ -252,7 +289,8 @@ async def rotate_token(user: Dict[str, Any] = Depends(get_current_user)) -> Dict
 
 
 @router.get("/w/{token}/json")
-async def widget_json(token: str) -> Dict[str, Any]:
+async def widget_json(token: str, response: Response) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
     user = await db.get_user_by_token(token)
     if not user:
         raise HTTPException(status_code=404, detail="Widget token not found")
@@ -260,10 +298,76 @@ async def widget_json(token: str) -> Dict[str, Any]:
 
 
 @router.get("/w/{token}/scriptable.js", response_class=PlainTextResponse)
-async def widget_scriptable(token: str) -> PlainTextResponse:
+async def widget_scriptable(token: str, request: Request) -> PlainTextResponse:
     user = await db.get_user_by_token(token)
     if not user:
         raise HTTPException(status_code=404, detail="Widget token not found")
-    api_url = f"{settings.public_url}/w/{token}/json"
+    base = _resolve_public_url(request)
+    api_url = f"{base}/w/{token}/json"
     code = generate_ios_scriptable_code(api_url)
     return PlainTextResponse(content=code, media_type="application/javascript; charset=utf-8")
+
+
+@router.get("/bind", response_class=HTMLResponse)
+async def android_bind_bridge(
+    request: Request,
+    token: str = Query(..., min_length=8, max_length=128),
+) -> HTMLResponse:
+    """HTTPS bridge that reliably launches DayGlass Android app from Chrome/system browser."""
+    user = await db.get_user_by_token(token)
+    if not user:
+        raise HTTPException(status_code=404, detail="Widget token not found")
+
+    base = _resolve_public_url(request)
+    q_api = quote(base, safe="")
+    q_tok = quote(token, safe="")
+    custom_scheme_url = f"dayglass://bind?api={q_api}&token={q_tok}"
+    intent_url = f"intent://bind?api={q_api}&token={q_tok}#Intent;scheme=dayglass;package=com.dayglass.widget;end"
+    json_url = f"{base}/w/{token}/json"
+
+    page = f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DayGlass — Подключение виджета</title>
+  <style>
+    body {{
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: #07090e; color: #f5f7fa; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      padding: 24px; box-sizing: border-box;
+    }}
+    .card {{
+      width: 100%; max-width: 420px; background: #121722; border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 24px; padding: 26px; text-align: center;
+    }}
+    h1 {{ margin: 0 0 8px; font-size: 22px; }}
+    p {{ margin: 0 0 20px; color: #9aa4b5; font-size: 14px; line-height: 1.45; }}
+    .btn {{
+      display: block; width: 100%; box-sizing: border-box; padding: 14px 16px; border-radius: 14px;
+      text-decoration: none; font-weight: 600; font-size: 15px; margin-bottom: 10px;
+    }}
+    .primary {{ background: #4da3ff; color: #06101d; }}
+    .secondary {{ background: rgba(255,255,255,0.08); color: #f5f7fa; border: 1px solid rgba(255,255,255,0.12); }}
+    code {{
+      display: block; word-break: break-all; font-size: 11px; color: #9ec5ff;
+      background: rgba(0,0,0,0.35); padding: 10px; border-radius: 10px; margin-top: 12px;
+    }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Подключение DayGlass</h1>
+    <p>Нажми кнопку ниже, чтобы передать расписание в установленное Android-приложение и добавить виджет.</p>
+    <a class="btn primary" href="{html.escape(intent_url)}">Открыть приложение DayGlass</a>
+    <a class="btn secondary" href="{html.escape(custom_scheme_url)}">Запасной запуск (dayglass://)</a>
+    <code>{html.escape(json_url)}</code>
+  </div>
+  <script>
+    setTimeout(function() {{
+      window.location.href = {custom_scheme_url!r};
+    }}, 250);
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=page, headers={"Cache-Control": "no-store"})

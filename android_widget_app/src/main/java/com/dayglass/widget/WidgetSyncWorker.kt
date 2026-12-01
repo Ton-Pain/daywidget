@@ -18,21 +18,31 @@ class WidgetSyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
         val url = WidgetPrefs.getEndpoint(applicationContext) ?: return Result.success()
         return try {
             val client = OkHttpClient.Builder()
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(12, TimeUnit.SECONDS)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .followRedirects(true)
                 .build()
-            val req = Request.Builder().url(url).build()
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "DayGlass-Android/1.0")
+                .header("Cache-Control", "no-cache")
+                .build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val body = resp.body?.string()
                     if (!body.isNullOrBlank()) {
                         WidgetPrefs.saveCache(applicationContext, body)
                         ScheduleWidgetProvider.refreshAllWidgets(applicationContext)
+                        return Result.success()
                     }
+                    WidgetPrefs.saveError(applicationContext, "Пустой ответ сервера")
+                } else {
+                    WidgetPrefs.saveError(applicationContext, "Ошибка сервера: HTTP ${resp.code}")
                 }
             }
-            Result.success()
-        } catch (_: Exception) {
+            Result.retry()
+        } catch (exc: Exception) {
+            WidgetPrefs.saveError(applicationContext, "Нет связи: ${exc.localizedMessage ?: exc.javaClass.simpleName}")
             Result.retry()
         }
     }

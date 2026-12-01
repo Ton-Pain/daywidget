@@ -18,6 +18,7 @@ from aiogram.types import (
 from app.ai_parser import parse_override_ai, parse_schedule_ai
 from app.config import settings
 from app.database import DAYS_ORDER, db
+from app.security import mask_secret
 from app.widget_engine import DAY_NAMES_RU
 
 router = Router()
@@ -69,15 +70,24 @@ def _format_week_summary(week: Dict[str, list]) -> str:
     return "\n".join(lines) if lines else "Пусто"
 
 
-async def _download_photo_bytes(bot: Bot, message: Message) -> Optional[bytes]:
-    if not message.photo:
-        return None
-    photo = message.photo[-1]
-    if photo.file_size and photo.file_size > settings.max_image_mb * 1024 * 1024:
-        return None
-    buf = io.BytesIO()
-    await bot.download(photo, destination=buf)
-    return buf.getvalue()
+async def _download_image_bytes(bot: Bot, message: Message) -> Optional[bytes]:
+    if message.photo:
+        photo = message.photo[-1]
+        if photo.file_size and photo.file_size > settings.max_image_mb * 1024 * 1024:
+            return None
+        buf = io.BytesIO()
+        await bot.download(photo, destination=buf)
+        return buf.getvalue()
+
+    if message.document and message.document.mime_type and message.document.mime_type.startswith("image/"):
+        doc = message.document
+        if doc.file_size and doc.file_size > settings.max_image_mb * 1024 * 1024:
+            return None
+        buf = io.BytesIO()
+        await bot.download(doc, destination=buf)
+        return buf.getvalue()
+
+    return None
 
 
 @router.message(CommandStart())
@@ -124,18 +134,21 @@ async def cmd_myid(message: Message) -> None:
 async def cmd_admin(message: Message) -> None:
     if not settings.is_admin(message.from_user.id):
         return
+    s = await db.get_stats()
     apk_id = await db.get_setting("android_apk_file_id", settings.android_apk_file_id)
-    apk_status = "привязан" if apk_id else "не загружен (просто отправь .apk файлом сюда)"
     await message.answer(
-        f"<b>Админ-панель DayGlass</b>\n\n"
-        f"• Домен: <code>{settings.public_url}</code>\n"
-        f"• HTTPS / Mini App: <b>{'активен' if settings.is_https else 'локальный режим'}</b>\n"
-        f"• Android APK: <b>{apk_status}</b>\n"
-        f"• Админы: <code>{', '.join(map(str, settings.admin_ids))}</code>\n\n"
-        f"<b>Команды:</b>\n"
-        f"/stats — статистика бота\n"
-        f"/backup — скачать базу SQLite\n"
-        f"/setapk — привязать APK ответом на файл (или просто кинь .apk в чат)"
+        "<b>Панель администратора DayGlass</b>\n\n"
+        f"Пользователей: <b>{s['users']}</b>\n"
+        f"Замен в базе: <b>{s['overrides']}</b>\n"
+        f"Вызовов ИИ: <b>{s['ai_calls']}</b>\n"
+        f"URL: <code>{settings.public_url}</code> (порт <code>{settings.port}</code>)\n"
+        f"ИИ ключ: <code>{mask_secret(settings.anymodel_api_key)}</code>\n"
+        f"Модель: <code>{settings.anymodel_model}</code>\n"
+        f"Android APK: <b>{'привязан' if apk_id else 'не загружен'}</b>\n\n"
+        "<b>Команды:</b>\n"
+        "• Просто отправь `.apk` файл в чат (или ответь <code>/setapk</code> на APK)\n"
+        "• <code>/stats</code> — статистика\n"
+        "• <code>/backup</code> — выгрузка SQLite БД"
     )
 
 
@@ -148,7 +161,7 @@ async def cmd_stats(message: Message) -> None:
         f"<b>Статистика DayGlass</b>\n"
         f"Пользователей: <b>{s['users']}</b>\n"
         f"Замен в базе: <b>{s['overrides']}</b>\n"
-        f"Вызовов Gemini: <b>{s['ai_calls']}</b>"
+        f"Вызовов ИИ: <b>{s['ai_calls']}</b>"
     )
 
 
@@ -164,27 +177,56 @@ async def cmd_backup(message: Message) -> None:
 
 @router.message(Command("setapk"))
 async def cmd_setapk(message: Message) -> None:
-    """Reply to an uploaded .apk document with /setapk to bind it for instant delivery."""
+    """Reply to an uploaded .apk document with /setapk or send APK with caption /setapk."""
     if not settings.is_admin(message.from_user.id):
         return
-    if not message.reply_to_message or not message.reply_to_message.document:
-        await message.answer("Ответь командой /setapk на сообщение с APK-файлом или просто отправь .apk в этот чат.")
+    doc = message.document or (message.reply_to_message.document if message.reply_to_message else None)
+    if not doc:
+        await message.answer("Ответь командой <code>/setapk</code> на сообщение с APK-файлом или отправь APK с подписью <code>/setapk</code>.")
         return
-    file_id = message.reply_to_message.document.file_id
-    await db.set_setting("android_apk_file_id", file_id)
-    await message.answer(f"APK сохранён и готов к выдаче пользователям.\n<code>{file_id}</code>")
+    await db.set_setting("android_apk_file_id", doc.file_id)
+    await message.answer(f"APK сохранён и готов к выдаче пользователям.\n<code>{doc.file_id}</code>")
 
 
 @router.message(F.document)
-async def handle_document(message: Message) -> None:
+async def handle_document(message: Message, bot: Bot) -> None:
     doc = message.document
-    fname = (doc.file_name or "").lower()
-    if fname.endswith(".apk") and settings.is_admin(message.from_user.id):
-        await db.set_setting("android_apk_file_id", doc.file_id)
-        await message.answer(
-            "<b>Android APK автоматически сохранён!</b>\n\n"
-            "Теперь кнопка «Скачать для Android» сразу отдаёт это приложение всем пользователям.",
-            reply_markup=main_keyboard(),
+    if not doc:
+        return
+
+    file_name = (doc.file_name or "").lower()
+    caption = (message.caption or "").strip()
+    if file_name.endswith(".apk") and settings.is_admin(message.from_user.id):
+        if caption.startswith("/setapk") or not caption:
+            await db.set_setting("android_apk_file_id", doc.file_id)
+            await message.answer(
+                "<b>Android APK автоматически сохранён</b>\n"
+                f"Файл: <code>{doc.file_name}</code>\n"
+                "Теперь он выдаётся по кнопке «Скачать для Android»."
+            )
+            return
+
+    if doc.mime_type and doc.mime_type.startswith("image/"):
+        if message.media_group_id:
+            gid = message.media_group_id
+            _album_buffers.setdefault(gid, []).append(message)
+            if gid in _album_tasks:
+                _album_tasks[gid].cancel()
+            _album_tasks[gid] = asyncio.create_task(_flush_album(bot, gid))
+            return
+
+        data = await _download_image_bytes(bot, message)
+        if not data:
+            await message.answer(f"Файл слишком большой (лимит {settings.max_image_mb} МБ).")
+            return
+        await _process_schedule_or_override(
+            bot=bot,
+            chat_id=message.chat.id,
+            user_id=message.from_user.id,
+            username=message.from_user.username or "",
+            first_name=message.from_user.first_name or "",
+            images=[data],
+            text=caption,
         )
 
 
@@ -192,7 +234,12 @@ async def handle_document(message: Message) -> None:
 async def cb_android(call: CallbackQuery) -> None:
     user = await db.get_or_create_user(call.from_user.id, call.from_user.username or "", call.from_user.first_name or "")
     file_id = await db.get_setting("android_apk_file_id", settings.android_apk_file_id)
-    bind_link = f"dayglass://bind?api={settings.public_url}&token={user['widget_token']}"
+    bind_bridge_url = f"{settings.public_url}/bind?token={user['widget_token']}"
+
+    kb_rows = []
+    if settings.is_https:
+        kb_rows.append([InlineKeyboardButton(text="Подключить виджет в 1 тап", url=bind_bridge_url)])
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows) if kb_rows else None
 
     if file_id:
         await call.message.answer_document(
@@ -200,15 +247,16 @@ async def cb_android(call: CallbackQuery) -> None:
             caption=(
                 "<b>Приложение DayGlass для Android</b>\n\n"
                 "1. Установи APK-файл.\n"
-                "2. Открой «Студию виджетов» → «Телефон» → нажми «Подключить в 1 тап» — приложение само привяжется и предложит поставить виджет на экран."
+                "2. Нажми кнопку <b>«Подключить виджет в 1 тап»</b> ниже — откроется браузер и сразу привяжет приложение к твоему расписанию."
             ),
+            reply_markup=kb,
         )
     else:
         await call.message.answer(
             "<b>Подключение Android</b>\n\n"
-            "APK-файл ещё не загружен администратором (команда <code>/setapk</code>).\n"
-            f"Твоя JSON-ссылка виджета уже работает:\n<code>{settings.public_url}/w/{user['widget_token']}/json</code>\n\n"
-            f"Диплинк для приложения:\n<code>{bind_link}</code>"
+            "APK-файл ещё не загружен администратором (просто отправь .apk боту).\n"
+            f"Твоя JSON-ссылка виджета уже работает:\n<code>{settings.public_url}/w/{user['widget_token']}/json</code>",
+            reply_markup=kb,
         )
     await call.answer()
 
@@ -217,12 +265,12 @@ async def cb_android(call: CallbackQuery) -> None:
 async def cb_iphone(call: CallbackQuery) -> None:
     user = await db.get_or_create_user(call.from_user.id, call.from_user.username or "", call.from_user.first_name or "")
     script_url = f"{settings.public_url}/w/{user['widget_token']}/scriptable.js"
-    kb_rows = [
-        [InlineKeyboardButton(text="1. Скачать Scriptable (App Store)", url="https://apps.apple.com/app/scriptable/id1405459188")]
-    ]
-    if settings.is_https:
-        kb_rows.append([InlineKeyboardButton(text="2. Открыть свой готовый скрипт", url=script_url)])
-    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="1. Скачать Scriptable (App Store)", url="https://apps.apple.com/app/scriptable/id1405459188")],
+            [InlineKeyboardButton(text="2. Открыть свой готовый скрипт", url=script_url)],
+        ]
+    )
     await call.message.answer(
         "<b>Подключение iPhone (30 секунд, один раз)</b>\n\n"
         "1. Установи бесплатное приложение <b>Scriptable</b> из App Store.\n"
@@ -253,8 +301,6 @@ async def _process_schedule_or_override(
     current_week, _ = await db.get_schedule(user["synced_owner_id"] or user_id)
     has_existing = any(len(v) > 0 for v in current_week.values())
 
-    # Heuristic: if user already has a schedule and sends a short replacement text (or explicit /zamena),
-    # parse as daily override. Full photos/long schedules parse as full week.
     lower = (text or "").lower()
     override_keywords = ("замен", "завтра", "отменил", "нет 1", "нет 2", "ко 2", "ко втор", "вместо", "кабинет", "принести", "сокращ")
     is_override = (
@@ -271,7 +317,7 @@ async def _process_schedule_or_override(
 
     status_msg = await bot.send_message(
         chat_id,
-        "Применяю замену через Gemini..." if is_override else "Распознаю расписание через Gemini...",
+        "Применяю замену через ИИ..." if is_override else "Распознаю расписание через ИИ...",
     )
 
     try:
@@ -329,7 +375,7 @@ async def _process_schedule_or_override(
             )
     except Exception as exc:
         await status_msg.edit_text(
-            f"Не удалось обработать запрос. Попробуй ещё раз через пару секунд.\n<code>{str(exc)[:180]}</code>"
+            f"Не удалось обработать запрос. Попробуй ещё раз через пару секунд.\n<code>{str(exc)[:220]}</code>"
         )
 
 
@@ -344,7 +390,7 @@ async def _flush_album(bot: Bot, group_id: str) -> None:
     images: List[bytes] = []
     captions: List[str] = []
     for m in msgs[: settings.max_album_images]:
-        data = await _download_photo_bytes(bot, m)
+        data = await _download_image_bytes(bot, m)
         if data:
             images.append(data)
         if m.caption:
@@ -372,7 +418,7 @@ async def handle_photo(message: Message, bot: Bot) -> None:
         _album_tasks[gid] = asyncio.create_task(_flush_album(bot, gid))
         return
 
-    data = await _download_photo_bytes(bot, message)
+    data = await _download_image_bytes(bot, message)
     if not data:
         await message.answer(f"Файл слишком большой (лимит {settings.max_image_mb} МБ).")
         return

@@ -1,14 +1,42 @@
 import asyncio
 import base64
+import io
 import json
+import logging
 import re
+import time
 from typing import Any, Dict, List, Optional
-import httpx
+
+import requests
+from PIL import Image
 
 from app.config import settings
 from app.database import DAYS_ORDER, DEFAULT_BELL_PRESETS
 from app.security import clean_str, clean_time
 
+logger = logging.getLogger("dayglass.ai")
+
+MAX_IMAGE_SIDE = 1400
+JPEG_QUALITY = 82
+
+# Proven fallback order matching working AnyModel configuration
+VISION_FALLBACK_MODELS = [
+    "ag/gemini-3.1-flash-lite-preview",
+    "ag/gemini-2.5-flash-lite",
+    "ag/gemini-2.5-flash",
+    "ds/deepseek-v4-flash-vision",
+    "glm/glm-4.6v",
+    "am/nemotron-3-nano-omni-30b-a3b-reasoning",
+]
+
+TEXT_FALLBACK_MODELS = [
+    "ag/gemini-3.1-flash-lite-preview",
+    "ag/gemini-2.5-flash-lite",
+    "ag/gemini-2.5-flash",
+    "glm/glm-5.3-flash",
+    "ds/deepseek-v4-flash-vision",
+    "am/nemotron-3-nano-omni-30b-a3b-reasoning",
+]
 
 SCHEDULE_SYSTEM_PROMPT = """Ты — точный парсер школьного и студенческого расписания.
 Пользователь присылает 1 или несколько скриншотов / фото / текстовых сообщений с расписанием уроков или пар.
@@ -72,18 +100,57 @@ OVERRIDE_SYSTEM_PROMPT = """Ты — помощник по разбору шко
 4. Выводи ТОЛЬКО JSON-объект."""
 
 
+def _fix_mojibake(s: str) -> str:
+    if "Ð" in s or "Ñ" in s:
+        try:
+            return s.encode("latin1").decode("utf-8")
+        except Exception:
+            pass
+    return s
+
+
+def _strip_think_tags(text: str) -> str:
+    text = _fix_mojibake(text or "")
+    if "<think>" in text:
+        if "</think>" in text:
+            text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+        else:
+            return ""
+    return text.strip()
+
+
 def _extract_json(raw: str) -> Dict[str, Any]:
-    text = (raw or "").strip()
+    text = _strip_think_tags(raw)
     if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
     try:
-        return json.loads(text)
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
     except json.JSONDecodeError:
-        match = re.search(r"\{[\s\S]*\}", text)
-        if match:
-            return json.loads(match.group(0))
-        raise
+        pass
+
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        parsed = json.loads(text[start : end + 1])
+        if isinstance(parsed, dict):
+            return parsed
+    raise ValueError("Ответ модели не содержит валидный JSON-объект")
+
+
+def _prepare_image_data_url(raw: bytes) -> str:
+    try:
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+        img.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True)
+        encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{encoded}"
+    except Exception:
+        encoded = base64.b64encode(raw).decode("ascii")
+        return f"data:image/jpeg;base64,{encoded}"
 
 
 def normalize_lessons(
@@ -97,7 +164,7 @@ def normalize_lessons(
     for idx, item in enumerate(raw_lessons[:14]):
         if not isinstance(item, dict):
             continue
-        name = clean_str(item.get("name"), 60)
+        name = clean_str(item.get("name") or item.get("subject") or item.get("title"), 60)
         if not name:
             continue
         try:
@@ -130,57 +197,116 @@ def normalize_lessons(
     return result
 
 
-async def _call_anymodel(messages: List[Dict[str, Any]], max_tokens: int = 3500) -> str:
-    if not settings.anymodel_api_key:
-        raise RuntimeError("ANYMODEL_API_KEY не задан в .env")
+def _parse_anymodel_response(r: requests.Response) -> str:
+    r.encoding = "utf-8"
+    if r.status_code != 200:
+        err_text = r.content.decode("utf-8", errors="replace").strip()[:220]
+        raise RuntimeError(f"HTTP {r.status_code}: {err_text or 'empty error body'}")
 
-    url = f"{settings.anymodel_base_url}/chat/completions"
+    raw_body = r.text.strip()
+    if raw_body.startswith("data:"):
+        pieces: List[str] = []
+        for line in raw_body.splitlines():
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_str)
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or choices[0].get("message") or {}
+                c = delta.get("content") or ""
+                if c:
+                    pieces.append(_fix_mojibake(c))
+            except Exception:
+                continue
+        res = _strip_think_tags("".join(pieces))
+        if res:
+            return res
+        raise RuntimeError("Пустой content в SSE-ответе")
+
+    data = r.json()
+    if isinstance(data, dict) and data.get("error"):
+        raise RuntimeError(f"API Error: {data['error']}")
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError(f"Нет choices в ответе: {raw_body[:160]}")
+    msg_obj = choices[0].get("message") or choices[0].get("delta") or {}
+    content = msg_obj.get("content")
+    if isinstance(content, list):
+        content = "\n".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    content = _strip_think_tags(content or "")
+    if not content:
+        raise RuntimeError("Пустой content (модель потратила токены на reasoning)")
+    return content
+
+
+def _call_anymodel_json_sync(
+    messages: List[Dict[str, Any]],
+    has_images: bool,
+    max_tokens: int = 3500,
+) -> Dict[str, Any]:
+    if not settings.anymodel_api_key:
+        raise RuntimeError("ANYMODEL_API_KEY не задан в переменных окружения или .env")
+
+    url = f"{settings.anymodel_base_url.rstrip('/')}/chat/completions"
     headers = {
         "Authorization": f"Bearer {settings.anymodel_api_key}",
         "Content-Type": "application/json",
     }
-    payload = {
-        "model": settings.anymodel_model,
-        "messages": messages,
-        "temperature": 0.1,
-        "max_tokens": max_tokens,
-    }
 
-    last_err: Optional[Exception] = None
-    async with httpx.AsyncClient(timeout=65.0) as client:
-        for attempt in range(3):
-            try:
-                resp = await client.post(url, headers=headers, json=payload)
-                if resp.status_code in (429, 502, 503, 504, 529):
-                    await asyncio.sleep(1.5 * (attempt + 1))
-                    continue
-                resp.raise_for_status()
-                data = resp.json()
-                content = data["choices"][0]["message"]["content"]
-                if isinstance(content, list):
-                    return "".join(part.get("text", "") for part in content if isinstance(part, dict))
-                return str(content)
-            except Exception as exc:
-                last_err = exc
-                if attempt < 2:
-                    await asyncio.sleep(1.2 * (attempt + 1))
-    raise RuntimeError(f"Ошибка обращения к AnyModel API: {last_err}")
+    fallback_pool = VISION_FALLBACK_MODELS if has_images else TEXT_FALLBACK_MODELS
+    model_order: List[str] = []
+    if settings.anymodel_model:
+        model_order.append(settings.anymodel_model)
+    for m in fallback_pool:
+        if m not in model_order:
+            model_order.append(m)
+
+    errors: List[str] = []
+    for model in model_order:
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0.1,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        try:
+            with requests.post(url, headers=headers, json=payload, timeout=(10, 45)) as resp:
+                raw_content = _parse_anymodel_response(resp)
+            parsed = _extract_json(raw_content)
+            logger.info("AnyModel parse succeeded with model: %s", model)
+            return parsed
+        except Exception as exc:
+            err_detail = f"{model} -> {type(exc).__name__}: {exc}"
+            logger.warning("AnyModel attempt failed: %s", err_detail)
+            errors.append(err_detail[:140])
+            time.sleep(0.35)
+
+    summary = " | ".join(errors[:2]) if errors else "нет ответа от моделей"
+    raise RuntimeError(f"Ошибка обращения к AnyModel API: {summary}")
 
 
 def _build_user_content(images_bytes: List[bytes], text: str) -> Any:
     if not images_bytes:
         return text
     content: List[Dict[str, Any]] = []
-    if text:
-        content.append({"type": "text", "text": text})
     for img in images_bytes[: settings.max_album_images]:
-        b64 = base64.b64encode(img).decode("ascii")
         content.append(
             {
                 "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                "image_url": {"url": _prepare_image_data_url(img), "detail": "high"},
             }
         )
+    if text:
+        content.append({"type": "text", "text": text})
     return content
 
 
@@ -194,12 +320,12 @@ async def parse_schedule_ai(
         if text
         else "Распознай расписание со скриншотов/фото и верни строго JSON."
     )
+    user_content = await asyncio.to_thread(_build_user_content, images_bytes, prompt_text)
     messages = [
         {"role": "system", "content": SCHEDULE_SYSTEM_PROMPT},
-        {"role": "user", "content": _build_user_content(images_bytes, prompt_text)},
+        {"role": "user", "content": user_content},
     ]
-    raw = await _call_anymodel(messages, max_tokens=4000)
-    parsed = _extract_json(raw)
+    parsed = await asyncio.to_thread(_call_anymodel_json_sync, messages, bool(images_bytes), 4000)
 
     detected_type = parsed.get("detected_type", "school")
     fallback_bells = (
@@ -209,6 +335,9 @@ async def parse_schedule_ai(
     )
 
     days_raw = parsed.get("days", parsed)
+    if not isinstance(days_raw, dict):
+        days_raw = {}
+
     week: Dict[str, List[Dict[str, Any]]] = {}
     total_lessons = 0
     for day in DAYS_ORDER:
@@ -237,12 +366,12 @@ async def parse_override_ai(
         f"Текущее расписание пользователя:\n{json.dumps(current_week, ensure_ascii=False)}\n\n"
         f"Сообщение пользователя о замене: {text or '(см. изображение)'}"
     )
+    user_content = await asyncio.to_thread(_build_user_content, images_bytes, context)
     messages = [
         {"role": "system", "content": OVERRIDE_SYSTEM_PROMPT},
-        {"role": "user", "content": _build_user_content(images_bytes, context)},
+        {"role": "user", "content": user_content},
     ]
-    raw = await _call_anymodel(messages, max_tokens=2000)
-    parsed = _extract_json(raw)
+    parsed = await asyncio.to_thread(_call_anymodel_json_sync, messages, bool(images_bytes), 2000)
 
     target_date = clean_str(parsed.get("target_date"), 10)
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", target_date):

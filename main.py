@@ -28,9 +28,9 @@ async def nightly_backup_loop(bot) -> None:
     while True:
         await asyncio.sleep(86400)
         try:
-            if settings.primary_admin_id and Path(settings.db_path).exists():
+            if settings.admin_id and Path(settings.db_path).exists():
                 await bot.send_document(
-                    chat_id=settings.primary_admin_id,
+                    chat_id=settings.admin_id,
                     document=FSInputFile(settings.db_path, filename="dayglass_daily_backup.db"),
                     caption="Автобэкап базы данных DayGlass",
                 )
@@ -42,10 +42,11 @@ async def nightly_backup_loop(bot) -> None:
 async def lifespan(_app: FastAPI):
     await db.init()
     logger.info(
-        "DB ready: %s | AI key: %s | Model: %s",
+        "DB ready: %s | AI key: %s | Model: %s | Admins: %s",
         settings.db_path,
         mask_secret(settings.anymodel_api_key),
         settings.anymodel_model,
+        settings.admin_ids or "none",
     )
 
     bot = None

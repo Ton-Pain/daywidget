@@ -75,6 +75,14 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+function resolvePublicUrl(serverUrl) {
+  const origin = window.location.origin || "";
+  const raw = (serverUrl || "").replace(/\/+$/, "");
+  if (raw.startsWith("https://")) return raw;
+  if (origin.startsWith("https://")) return origin.replace(/\/+$/, "");
+  return raw || origin;
+}
+
 // =========================================================================
 // Live Widget Preview Renderer
 // =========================================================================
@@ -581,12 +589,17 @@ function wireEvents() {
     });
   });
 
-  // Android 1-tap deep link bind
+  // Android 1-tap bind via HTTPS bridge (bypasses Telegram WebView custom-scheme block)
   $("bindAndroidBtn").addEventListener("click", () => {
     const token = state.user?.widget_token;
-    const link = `dayglass://bind?api=${encodeURIComponent(state.public_url)}&token=${encodeURIComponent(token)}`;
-    window.location.href = link;
-    showToast("Открываем приложение DayGlass...");
+    if (!token) return showToast("Сначала открой студию из Telegram");
+    const bridgeUrl = `${state.public_url}/bind?token=${encodeURIComponent(token)}`;
+    if (tg?.openLink) {
+      tg.openLink(bridgeUrl);
+    } else {
+      window.location.href = bridgeUrl;
+    }
+    showToast("Открываем DayGlass в браузере...");
   });
 
   // iOS Scriptable 1-tap copy
@@ -681,7 +694,7 @@ async function init() {
     state.bell_presets = data.bell_presets || {};
     state.preview = data.preview;
     state.bot_username = data.bot_username || "";
-    state.public_url = data.public_url || window.location.origin;
+    state.public_url = resolvePublicUrl(data.public_url);
 
     renderThemeControls();
     renderWidgetPreview();
