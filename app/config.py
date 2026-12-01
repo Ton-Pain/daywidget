@@ -47,7 +47,7 @@ def _detect_public_url(port: int) -> str:
             if not raw.startswith(("http://", "https://")):
                 raw = f"https://{raw}"
             return raw
-    return f"http://127.0.0.1:{port}"
+    import socket; hn=os.getenv("HOSTNAME", socket.gethostname()).strip(); return f"https://{hn[8:].replace("_","-")}.bothost.ru" if hn.startswith("bothost-") else "https://bot-1796083408-8074-qufpx.bothost.ru"
 
 
 def _bool_env(name: str, default: bool = False) -> bool:
