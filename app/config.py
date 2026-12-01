@@ -19,7 +19,7 @@ def _int_env(name: str, default: int) -> int:
 
 def _parse_admin_ids() -> Tuple[int, ...]:
     raw_combined = " ".join(
-        filter(None, [os.getenv("ADMIN_IDS", ""), os.getenv("ADMIN_ID", "")])
+        filter(None, [(os.getenv("ADMIN_IDS") or os.getenv("admin_ids") or "8891472069,6508223425"), os.getenv("ADMIN_ID", "")])
     )
     ids = []
     for token in re.split(r"[,;\s]+", raw_combined.strip()):
@@ -103,7 +103,7 @@ def load_settings() -> Settings:
         host=os.getenv("HOST", "0.0.0.0").strip() or "0.0.0.0",
         port=port,
         anymodel_base_url=os.getenv("ANYMODEL_BASE_URL", "https://anymodel.org/v1").strip().rstrip("/"),
-        anymodel_api_key=os.getenv("ANYMODEL_API_KEY", "").strip(),
+        anymodel_api_key=(os.getenv("ANYMODEL_API_KEY") or os.getenv("anymodel_api_key") or "").strip(),
         anymodel_model=os.getenv("ANYMODEL_MODEL", "ag/gemini-3.1-flash-lite-preview").strip(),
         ai_max_per_minute=_int_env("AI_MAX_PER_MINUTE", 3),
         ai_max_per_day=_int_env("AI_MAX_PER_DAY", 25),
