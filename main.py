@@ -113,7 +113,7 @@ app.mount("/static", StaticFiles(directory=str(WEBAPP_DIR)), name="static")
 
 @app.get("/")
 async def index() -> FileResponse:
-    return FileResponse(WEBAPP_DIR / "index.html")
+    return FileResponse(WEBAPP_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
 
 if __name__ == "__main__":

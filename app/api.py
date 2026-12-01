@@ -322,7 +322,7 @@ async def android_bind_bridge(
     q_api = quote(base, safe="")
     q_tok = quote(token, safe="")
     custom_scheme_url = f"dayglass://bind?api={q_api}&token={q_tok}"
-    intent_url = f"intent://bind?api={q_api}&token={q_tok}#Intent;scheme=dayglass;package=com.dayglass.widget;end"
+    intent_url = f"intent://bind?api={q_api}&token={q_tok}#Intent;scheme=dayglass;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;end"
     json_url = f"{base}/w/{token}/json"
 
     page = f"""<!DOCTYPE html>
@@ -363,11 +363,6 @@ async def android_bind_bridge(
     <a class="btn secondary" href="{html.escape(custom_scheme_url)}">Запасной запуск (dayglass://)</a>
     <code>{html.escape(json_url)}</code>
   </div>
-  <script>
-    setTimeout(function() {{
-      window.location.href = {custom_scheme_url!r};
-    }}, 250);
-  </script>
 </body>
 </html>"""
     return HTMLResponse(content=page, headers={"Cache-Control": "no-store"})
